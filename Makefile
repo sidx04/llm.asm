@@ -2424,8 +2424,9 @@ test-kernels-rv64: $(RV_KT) $(GOLDEN_DEP)
 	$(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 $(RV_KT) --a64-run "$(RV_RUN)" \
 		--golden $(GOLDEN) --kernel "$(RV_KERNELS)"
 
-# Every rv64 binary: no instruction names gp or tp, and the ELF arch attribute
-# holds nothing beyond RV64GC.
+# Every rv64 binary: no instruction names gp or tp, and nothing beyond RV64GC
+# in the ELF arch attribute or in any $$x<isa> mapping symbol (a local
+# `.option arch, +ext` shows up only in the mapping symbols).
 check-isa-rv64: $(RV_KT)
 	@set -e; for b in $^; do \
 	  if $(RV_OBJDUMP) -d $$b | grep -E '^ +[0-9a-f]+:' | cut -f3- | grep -qwE 'gp|tp'; then \
@@ -2433,9 +2434,12 @@ check-isa-rv64: $(RV_KT)
 	    $(RV_OBJDUMP) -d $$b | grep -E '^ +[0-9a-f]+:' | cut -f3- | grep -wE 'gp|tp' | head -5; exit 1; fi; \
 	  arch=$$($(RV_READELF) -A $$b | sed -n 's/.*Tag_RISCV_arch: "\(.*\)"/\1/p'); \
 	  test -n "$$arch" || { echo "$$b: no Tag_RISCV_arch"; exit 1; }; \
-	  for e in $$(echo "$$arch" | sed 's/^rv64/rv64_/' | tr '_' ' ' | sed 's/rv64//'); do \
-	    n=$$(echo "$$e" | sed 's/[0-9][0-9]*p[0-9][0-9]*$$//'); \
-	    case " $(RV_ISA_OK) " in *" $$n "*) ;; *) echo "$$b: extension $$n outside RV64GC ($$arch)"; exit 1;; esac; \
+	  maps=$$($(RV_READELF) -sW $$b | awk '$$NF ~ /^\$$xrv/ { print substr($$NF, 3) }' | sort -u); \
+	  for a in $$arch $$maps; do \
+	    for e in $$(echo "$$a" | sed 's/^rv64/rv64_/' | tr '_' ' ' | sed 's/rv64//'); do \
+	      n=$$(echo "$$e" | sed 's/[0-9][0-9]*p[0-9][0-9]*$$//'); \
+	      case " $(RV_ISA_OK) " in *" $$n "*) ;; *) echo "$$b: extension $$n outside RV64GC ($$a)"; exit 1;; esac; \
+	    done; \
 	  done; \
 	  echo "$$b: $$arch"; \
 	done
