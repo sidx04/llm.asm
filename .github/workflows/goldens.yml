@@ -1,0 +1,65 @@
+# Records the x86 reference outputs ("goldens") on a real x86-64 runner and
+# uploads them as build/golden-a64.tar.gz, the tarball that
+# `make test-a64-native GOLDEN=...` (and the riscv64 port's tests) compare against.
+#
+# Why a hosted runner: the references can only be recorded by the x86 engine
+# (AVX2 + FMA + F16C). Under qemu-user on an ARM host, its raw clone() is
+# rejected, so it runs single-threaded and the recorded "threads=" lines are wrong.
+#
+# Trigger it either way:
+#   - push a tag:   git tag goldens-<anything> && git push origin goldens-<anything>
+#   - manually:     Actions tab -> "Record goldens" -> Run workflow
+#                   (needs this file on the fork's default branch)
+# Then download the artifact:
+#   gh run download <run-id> -R sidx04/llm.asm -n golden-a64 -D build/
+name: Record goldens
+
+on:
+  push:
+    tags: ["goldens-*"]
+  workflow_dispatch:
+    inputs:
+      e2e_jobs:
+        description: "Parallel e2e recording jobs (empty = the Makefile default, serial)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goldens-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: CPU check (the x86 engine needs AVX2, FMA and F16C)
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          for f in avx2 fma f16c; do
+            grep -qw "$f" /proc/cpuinfo || { echo "missing $f"; exit 1; }
+          done
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nasm binutils make python3 python3-numpy
+
+      - name: Record and pack
+        env:
+          E2E_JOBS: ${{ inputs.e2e_jobs }}
+        run: make golden-pack
+
+      - name: Upload tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-a64
+          path: build/golden-a64.tar.gz
+          compression-level: 0
+          retention-days: 7
