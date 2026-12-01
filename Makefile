@@ -3111,3 +3111,67 @@ BMX_MORE_MODELS ?= $(WORKER_MODELS)/synth-q1-q4k.asmbin $(WORKER_MODELS)/synth-q
 test-baremetal-models-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BMX_MORE_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP) --timeout 1200
+
+# =============================================================================
+# riscv64 port (riscv64/, docs/superpowers/specs/2026-12-02-riscv64-port-design.md)
+# RV64GC scalar baseline, LP64D ABI, static, no libc. Tests compare against the
+# x86 golden vectors with aarch64/tests/cmp_golden.py. On a riscv64 host no
+# prefix and no runner are needed; elsewhere qemu-riscv64 runs the binaries.
+# =============================================================================
+ifeq ($(HOST_ARCH),riscv64)
+RV_PREFIX   ?=
+RV_RUN      ?=
+else
+RV_PREFIX   ?= riscv64-linux-gnu-
+RV_RUN      ?= qemu-riscv64 -cpu rv64,v=false
+endif
+RV_AS       := $(RV_PREFIX)as
+RV_LD       := $(RV_PREFIX)ld
+RV_OBJDUMP  := $(RV_PREFIX)objdump
+RV_READELF  := $(RV_PREFIX)readelf
+RV_DIR      := riscv64
+RV_BUILD    := $(BUILD)/rv64
+RV_ASFLAGS  := -march=rv64gc -mabi=lp64d -I$(RV_DIR)
+# --no-relax: no startup code sets __global_pointer$, so nothing may become gp-relative
+RV_LDFLAGS  := -static -z noexecstack --no-relax
+RV_KT       := $(RV_BUILD)/kt_rv64
+RV_KERNELS  ?= syscalls_str syscalls_write
+# Extensions allowed in Tag_RISCV_arch: RV64GC and the subsets binutils
+# lists for it (zmmul from m, zaamo/zalrsc from a, zca/zcd from c with d).
+RV_ISA_OK   := i m a f d c zicsr zifencei zmmul zaamo zalrsc zca zcd
+
+$(RV_BUILD):
+	mkdir -p $(RV_BUILD)
+
+$(RV_BUILD)/%.o: $(RV_DIR)/%.s $(RV_DIR)/constants.inc | $(RV_BUILD)
+	$(RV_AS) $(RV_ASFLAGS) $< -o $@
+
+$(RV_BUILD)/kt_rv64.o: $(RV_DIR)/tests/kt_rv64.s $(RV_DIR)/constants.inc | $(RV_BUILD)
+	$(RV_AS) $(RV_ASFLAGS) $< -o $@
+
+$(RV_KT): $(RV_BUILD)/kt_rv64.o $(RV_BUILD)/syscalls.o
+	$(RV_LD) $(RV_LDFLAGS) $^ -o $@
+
+.PHONY: test-kt-smoke-rv64 test-kernels-rv64 check-isa-rv64
+test-kt-smoke-rv64: $(RV_KT)
+	$(PYTHON) $(RV_DIR)/tests/kt_smoke.py --kt $(RV_KT) --run "$(RV_RUN)"
+
+test-kernels-rv64: $(RV_KT) $(GOLDEN_DEP)
+	$(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 $(RV_KT) --a64-run "$(RV_RUN)" \
+		--golden $(GOLDEN) --kernel "$(RV_KERNELS)"
+
+# Every rv64 binary: no instruction names gp or tp, and the ELF arch attribute
+# holds nothing beyond RV64GC.
+check-isa-rv64: $(RV_KT)
+	@set -e; for b in $^; do \
+	  if $(RV_OBJDUMP) -d $$b | grep -E '^ +[0-9a-f]+:' | cut -f3- | grep -qwE 'gp|tp'; then \
+	    echo "$$b: instruction uses gp or tp:"; \
+	    $(RV_OBJDUMP) -d $$b | grep -E '^ +[0-9a-f]+:' | cut -f3- | grep -wE 'gp|tp' | head -5; exit 1; fi; \
+	  arch=$$($(RV_READELF) -A $$b | sed -n 's/.*Tag_RISCV_arch: "\(.*\)"/\1/p'); \
+	  test -n "$$arch" || { echo "$$b: no Tag_RISCV_arch"; exit 1; }; \
+	  for e in $$(echo "$$arch" | sed 's/^rv64/rv64_/' | tr '_' ' ' | sed 's/rv64//'); do \
+	    n=$$(echo "$$e" | sed 's/[0-9][0-9]*p[0-9][0-9]*$$//'); \
+	    case " $(RV_ISA_OK) " in *" $$n "*) ;; *) echo "$$b: extension $$n outside RV64GC ($$arch)"; exit 1;; esac; \
+	  done; \
+	  echo "$$b: $$arch"; \
+	done
