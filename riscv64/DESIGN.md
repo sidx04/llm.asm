@@ -1,7 +1,5 @@
 # riscv64 Linux port of 01-qwen3-inference: design
 
-The design decisions and their reasons are in
-[`docs/superpowers/specs/2026-12-02-riscv64-port-design.md`](../docs/superpowers/specs/2026-12-02-riscv64-port-design.md).
 This file records the mapping rules the code follows. Each stage adds its
 rules here.
 
