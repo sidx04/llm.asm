@@ -1,0 +1,28 @@
+git config pull.rebase true
+git config rerere.enabled true
+git branch -u upstream/main main
+git branch --track aarch-main aarch/main
+git branch -u origin/riscv riscv
+
+git switch riscv
+git fetch --all --prune
+git fetch upstream main:main
+git fetch aarch main:aarch-main
+git push origin main
+git rebase aarch-main
+git rebase --continue
+riscv64/dev/run.sh make check-isa-rv64 test-kt-smoke-rv64
+git push --force-with-lease origin riscv
+
+rm -rf build/golden
+riscv64/dev/x86.sh make golden-x86 X86_RUN="qemu-x86_64 -cpu max"
+riscv64/dev/run.sh make test-kernels-a64 GOLDEN=build/golden
+riscv64/dev/run.sh make test-kernels-rv64 test-math-rv64 GOLDEN=build/golden
+
+git tag goldens-$(git rev-parse --short riscv) riscv
+git push origin goldens-$(git rev-parse --short riscv)
+gh run list -R sidx04/llm.asm -w "Record goldens" -c $(git rev-parse riscv) -L 1
+gh run watch <run-id> -R sidx04/llm.asm --exit-status
+rm -rf build/golden-a64.tar.gz build/golden-a64.zip build/golden-native
+riscv64/dev/fetch_goldens.sh <run-id>
+riscv64/dev/run.sh make test-a64-native GOLDEN=build/golden-a64.tar.gz
