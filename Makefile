@@ -3135,7 +3135,13 @@ RV_ASFLAGS  := -march=rv64gc -mabi=lp64d -I$(RV_DIR)
 # --no-relax: no startup code sets __global_pointer$, so nothing may become gp-relative
 RV_LDFLAGS  := -static -z noexecstack --no-relax
 RV_KT       := $(RV_BUILD)/kt_rv64
-RV_KERNELS  ?= syscalls_str syscalls_write
+RV_TESTMATH := $(RV_BUILD)/test_math
+RV_KERNELS  ?= syscalls_str syscalls_write \
+               fast_expf_avx2 fast_expf_scalar fast_sincos_f64 fast_sincosf log_f64 exp_f64 \
+               init_rope_freqs compute_rope_cs rope_apply_avx2 silu_mul_avx2 vec_add_avx2 scale_f32_avx2 \
+               rmsnorm_avx2 softmax_avx2 argmax_f32 sample_top_p \
+               matmul_set_fp16 quantize_x_q8_0 dequant_row_q8_0 matmul_q8_0_range dot_f32_avx2 saxpy_f32_avx2 \
+               test_math
 # Extensions allowed in Tag_RISCV_arch: RV64GC and the subsets binutils
 # lists for it (zmmul from m, zaamo/zalrsc from a, zca/zcd from c with d).
 RV_ISA_OK   := i m a f d c zicsr zifencei zmmul zaamo zalrsc zca zcd
@@ -3149,21 +3155,31 @@ $(RV_BUILD)/%.o: $(RV_DIR)/%.s $(RV_DIR)/constants.inc | $(RV_BUILD)
 $(RV_BUILD)/kt_rv64.o: $(RV_DIR)/tests/kt_rv64.s $(RV_DIR)/constants.inc | $(RV_BUILD)
 	$(RV_AS) $(RV_ASFLAGS) $< -o $@
 
-$(RV_KT): $(RV_BUILD)/kt_rv64.o $(RV_BUILD)/syscalls.o
+$(RV_KT): $(RV_BUILD)/kt_rv64.o $(RV_BUILD)/syscalls.o $(RV_BUILD)/math.o $(RV_BUILD)/matmul.o
 	$(RV_LD) $(RV_LDFLAGS) $^ -o $@
 
-.PHONY: test-kt-smoke-rv64 test-kernels-rv64 check-isa-rv64
+$(RV_TESTMATH): $(RV_BUILD)/test_math.o $(RV_BUILD)/syscalls.o $(RV_BUILD)/math.o $(RV_BUILD)/matmul.o
+	$(RV_LD) $(RV_LDFLAGS) $^ -o $@
+
+.PHONY: test-kt-smoke-rv64 test-kernels-rv64 test-math-rv64 check-isa-rv64
 test-kt-smoke-rv64: $(RV_KT)
 	$(PYTHON) $(RV_DIR)/tests/kt_smoke.py --kt $(RV_KT) --run "$(RV_RUN)"
 
-test-kernels-rv64: $(RV_KT) $(GOLDEN_DEP)
-	$(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 $(RV_KT) --a64-run "$(RV_RUN)" \
-		--golden $(GOLDEN) --kernel "$(RV_KERNELS)"
+test-kernels-rv64: $(RV_KT) $(RV_TESTMATH) $(GOLDEN_DEP)
+	$(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 $(RV_KT) --test-math $(RV_TESTMATH) \
+		--a64-run "$(RV_RUN)" --golden $(GOLDEN) --kernel "$(RV_KERNELS)"
+
+# Accuracy of the rv64 kernels against the NumPy references in scripts/test_math.py
+# (byte equality with x86 test_math is part of test-kernels-rv64).
+test-math-rv64: $(RV_TESTMATH)
+	printf '#!/bin/sh\nexec $(RV_RUN) "%s" "$$@"\n' "$(abspath $(RV_TESTMATH))" > $(RV_BUILD)/test_math.run
+	chmod +x $(RV_BUILD)/test_math.run
+	$(PYTHON) scripts/test_math.py $(RV_BUILD)/test_math.run
 
 # Every rv64 binary: no instruction names gp or tp, and nothing beyond RV64GC
 # in the ELF arch attribute or in any $$x<isa> mapping symbol (a local
 # `.option arch, +ext` shows up only in the mapping symbols).
-check-isa-rv64: $(RV_KT)
+check-isa-rv64: $(RV_KT) $(RV_TESTMATH)
 	@set -e; for b in $^; do \
 	  if $(RV_OBJDUMP) -d $$b | grep -E '^ +[0-9a-f]+:' | cut -f3- | grep -qwE 'gp|tp'; then \
 	    echo "$$b: instruction uses gp or tp:"; \
